@@ -30,7 +30,7 @@ The tradeoff you should know about: if a source row gets corrected after ingesti
 
 ## merge — one row per entity
 
-This is the classic CRM sync pattern: one row per customer, one row per product, one row per order. Merge upserts by `@unique_key` using a `MERGE INTO` statement — it updates existing rows and inserts new ones.
+This is the classic CRM sync pattern: one row per customer, one row per product, one row per order. Merge upserts by `@unique_key` using a `MERGE INTO` statement — it updates existing rows and inserts new ones. Columns are matched by name, so the `SELECT` list can be in a different order from the existing target table (for example after schema evolution appends a new column to the target while the model places it mid-select).
 
 With `@push`, push receives `insert` for new rows and `update_postimage` for changed rows. Your Starlark code can map these to POST and PATCH calls respectively. You also get `update_preimage` if you need the row's previous state (useful for conditional updates or audit logging).
 
