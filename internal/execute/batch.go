@@ -78,11 +78,15 @@ func ComputeRunTypeDecisions(sess *duckdb.Session, models []*parser.Model, hashF
 		valueRows = append(valueRows, runTypeValueRow(m, resolve(m)))
 	}
 
-	// v0.12.0+: snapshots() resolves via USE to the active catalog. In sandbox
-	// mode the catalog is a fork of prod with both inherited prod commits
-	// and new sandbox commits, so the recompute path correctly sees
+	// The commit history comes from the session's commit cache of the active
+	// catalog (internal/duckdb/commits.go), the same rows snapshots() returns.
+	// In sandbox mode the catalog is a fork of prod with both inherited prod
+	// commits and new sandbox commits, so the recompute path correctly sees
 	// upstream models that ran in this sandbox session.
-	query := sql.MustFormat("execute/batch_run_type.sql", strings.Join(valueRows, ","))
+	query, err := runTypeQuery(sess, strings.Join(valueRows, ","))
+	if err != nil {
+		return nil, fmt.Errorf("batch run_type commit history: %w", err)
+	}
 
 	// Execute batch query
 	rows, err := sess.QueryRowsMap(query)
@@ -101,6 +105,16 @@ func ComputeRunTypeDecisions(sess *duckdb.Session, models []*parser.Model, hashF
 	}
 
 	return decisions, nil
+}
+
+// runTypeQuery formats execute/batch_run_type.sql for the given VALUES rows
+// over the session's commit cache of the active catalog.
+func runTypeQuery(sess *duckdb.Session, values string) (string, error) {
+	commits, cur, err := sess.RefreshModelCommits(sess.CatalogAlias())
+	if err != nil {
+		return "", err
+	}
+	return sql.MustFormat("execute/batch_run_type.sql", values, commits, cur), nil
 }
 
 // GetDecision returns the full decision for a model.
@@ -124,7 +138,10 @@ func ComputeSingleRunType(sess *duckdb.Session, model *parser.Model, configHash 
 		cfgHash = configHash[0]
 	}
 	// Use the same SQL template with a single VALUE row
-	query := sql.MustFormat("execute/batch_run_type.sql", runTypeValueRow(model, cfgHash))
+	query, err := runTypeQuery(sess, runTypeValueRow(model, cfgHash))
+	if err != nil {
+		return nil, fmt.Errorf("run_type commit history: %w", err)
+	}
 
 	rows, err := sess.QueryRowsMap(query)
 	if err != nil {

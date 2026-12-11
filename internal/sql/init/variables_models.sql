@@ -14,11 +14,15 @@
 -- Snapshot of the PREVIOUS commit for this model (second-to-last).
 -- After commit, the latest snapshot IS the current run. We need the one before that.
 -- Returns 0 if this is the first or second run (no meaningful previous state).
+-- temp.main.ondatra_model_commits is the session's cached copy of this
+-- catalog's snapshots() (model = lowercased commit_extra_info->>'model').
+-- Reading snapshots() here instead re-reads the whole snapshot history from
+-- the catalog database once per model.
 SET VARIABLE prev_model_snapshot = COALESCE(
   (SELECT snapshot_id FROM (
     SELECT snapshot_id, ROW_NUMBER() OVER (ORDER BY snapshot_id DESC) AS rn
-    FROM snapshots()
-    WHERE LOWER(commit_extra_info->>'model') = LOWER(getvariable('current_model'))
+    FROM temp.main.ondatra_model_commits
+    WHERE model = LOWER(getvariable('current_model'))
   ) WHERE rn = 2), 0);
 
 -- Current snapshot (the one we just committed).

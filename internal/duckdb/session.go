@@ -58,6 +58,10 @@ type Session struct {
 	// late_materialization and adding it back has not succeeded yet; the
 	// session refuses to run anything until it does (see latemat.go).
 	lateMatPending bool
+
+	// commits caches each DuckLake catalog's snapshots() for the per-model
+	// commit lookups; see commits.go.
+	commits commitCaches
 }
 
 // NewSession creates a new embedded DuckDB session.
@@ -1191,6 +1195,14 @@ func (s *Session) LoadPerModelVars(configPath, modelTarget, catalogAlias string)
 	if err := s.Exec(fmt.Sprintf("SET VARIABLE current_model = '%s'", strings.ReplaceAll(modelTarget, "'", "''"))); err != nil {
 		return err
 	}
+	// local.sql can read the catalog's commit history from the temp view
+	// ondatra_model_commits instead of scanning snapshots() per model.
+	// Refresh it only for a file that uses it.
+	if b, err := os.ReadFile(filepath.Join(configPath, "variables/local.sql")); err == nil && strings.Contains(string(b), ModelCommitsView) {
+		if err := s.exposeModelCommits(catalogAlias); err != nil {
+			return err
+		}
+	}
 	return s.loadConfigSQL(configPath, "variables/local.sql", "", catalogAlias)
 }
 
@@ -1694,13 +1706,18 @@ func (s *Session) RefreshSnapshot() error {
 	return s.Exec("SET VARIABLE curr_snapshot = COALESCE((SELECT id FROM current_snapshot()), 0);")
 }
 
-// SetHighWaterMark sets dag_start_snapshot for CDC. snapshots() resolves
-// via USE to the active catalog.
+// SetHighWaterMark sets dag_start_snapshot for CDC: the latest commit of
+// target in the active catalog (sandbox in sandbox mode), read from the
+// commit cache (commits.go) instead of a full snapshots() scan.
 func (s *Session) SetHighWaterMark(target string) error {
+	table, cur, err := s.RefreshModelCommits(s.CatalogAlias())
+	if err != nil {
+		return err
+	}
 	sqlStr := fmt.Sprintf(`SET VARIABLE dag_start_snapshot = COALESCE(
-		(SELECT snapshot_id FROM snapshots()
-		 WHERE LOWER(commit_extra_info->>'model') = LOWER('%s')
-		 ORDER BY snapshot_id DESC LIMIT 1), 0);`, strings.ReplaceAll(target, "'", "''"))
+		(SELECT snapshot_id FROM temp.main.%s
+		 WHERE model = LOWER('%s') AND snapshot_id <= %d
+		 ORDER BY snapshot_id DESC LIMIT 1), 0);`, table, strings.ReplaceAll(target, "'", "''"), cur)
 	return s.Exec(sqlStr)
 }
 
