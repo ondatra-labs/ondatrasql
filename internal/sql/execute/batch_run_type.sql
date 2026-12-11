@@ -1,6 +1,8 @@
 -- Batch query for run_type decisions (dependency-aware)
 -- Computes run_type for ALL models in one query instead of N individual queries
 -- Args: 1) VALUES list like ('t1','h1','k1',f1,'c1'),('t2','h2','k2',f2,'c2')
+--       2) the session's commit cache table (snapshots() mirrored, see
+--          internal/duckdb/commits.go), 3) the current snapshot id
 -- Logic: table kind uses dependency tracking to skip when nothing changed
 -- current_config_hash is compared separately from current_hash so a config
 -- edit reports 'config changed' instead of being blamed on the model SQL.
@@ -22,8 +24,9 @@ latest_commits AS (
         -- to a single row (matches the case-insensitive lookup story).
         ROW_NUMBER() OVER (PARTITION BY LOWER(commit_extra_info->>'model')
                           ORDER BY snapshot_id DESC) AS rn
-    FROM snapshots()
+    FROM temp.main.%s
     WHERE commit_extra_info->>'model' IS NOT NULL
+      AND snapshot_id <= %d
 ),
 model_status AS (
     SELECT

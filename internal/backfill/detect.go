@@ -294,12 +294,7 @@ func GetPreviousSnapshot(sess *duckdb.Session, target string) (int64, error) {
 	if sess.ProdAlias() != "" {
 		snapshotCatalog = sess.ProdAlias()
 	}
-	query := fmt.Sprintf(
-		`SELECT COALESCE((SELECT snapshot_id FROM %s.snapshots()
-			WHERE LOWER(commit_extra_info->>'model') = LOWER('%s')
-			ORDER BY snapshot_id DESC LIMIT 1), 0)`,
-		snapshotCatalog, escapeSQL(target))
-	result, err := sess.QueryValue(query)
+	result, err := sess.LatestModelCommit(snapshotCatalog, target, "snapshot_id")
 	if err != nil {
 		// No DuckLake catalog (snapshots() not available) — treat as no previous snapshot
 		if strings.Contains(err.Error(), "does not exist") {
@@ -321,11 +316,10 @@ func GetPreviousSnapshot(sess *duckdb.Session, target string) (int64, error) {
 
 // GetPreviousSchema retrieves the schema from the most recent commit for a target.
 // Returns nil if no previous schema exists or on any error.
-// Uses ondatra_get_prev_columns macro loaded at session startup.
+// Reads the session's commit cache (same answer as the
+// ondatra_get_prev_columns macro without a full snapshots() scan).
 func GetPreviousSchema(sess *duckdb.Session, target string) ([]Column, error) {
-	query := fmt.Sprintf("SELECT ondatra_get_prev_columns('%s')", escapeSQL(target))
-
-	result, err := sess.QueryValue(query)
+	result, err := sess.LatestModelCommit(sess.CatalogAlias(), target, "commit_extra_info->>'columns'")
 	if err != nil {
 		return nil, fmt.Errorf("query failed: %w", err)
 	}
@@ -347,18 +341,33 @@ func GetPreviousSchema(sess *duckdb.Session, target string) ([]Column, error) {
 
 // GetDownstreamModels returns all models that depend on the given target.
 // This is a reverse dependency lookup using the stored 'depends' field in commit metadata.
-// Uses ondatra_get_downstream TABLE macro loaded at session startup.
+// Reads the session's commit cache (same answer as the
+// ondatra_get_downstream TABLE macro without a full snapshots() scan).
 func GetDownstreamModels(sess *duckdb.Session, target string) ([]string, error) {
-	query := fmt.Sprintf("SELECT * FROM ondatra_get_downstream('%s')", escapeSQL(target))
+	table, cur, err := sess.RefreshModelCommits(sess.CatalogAlias())
+	if err != nil {
+		return nil, err
+	}
+	query := fmt.Sprintf(`WITH latest_commits AS (
+		SELECT
+			c.commit_extra_info->>'model' AS model_name,
+			c.commit_extra_info->>'depends' AS depends,
+			ROW_NUMBER() OVER (PARTITION BY c.model ORDER BY c.snapshot_id DESC) AS rn
+		FROM temp.main.%s c
+		WHERE c.model IS NOT NULL AND c.snapshot_id <= %d
+	)
+	SELECT DISTINCT model_name
+	FROM latest_commits
+	WHERE rn = 1
+	  AND depends ILIKE '%%"' || '%s' || '"%%'`, table, cur, escapeSQL(target))
 	return sess.QueryRows(query)
 }
 
 // GetModelCommitInfo retrieves the full CommitInfo for a model's latest commit.
-// Uses ondatra_get_commit_info macro loaded at session startup.
+// Reads the session's commit cache (same answer as the
+// ondatra_get_commit_info macro without a full snapshots() scan).
 func GetModelCommitInfo(sess *duckdb.Session, target string) (*CommitInfo, error) {
-	query := fmt.Sprintf("SELECT ondatra_get_commit_info('%s')", escapeSQL(target))
-
-	result, err := sess.QueryValue(query)
+	result, err := sess.LatestModelCommit(sess.CatalogAlias(), target, "commit_extra_info")
 	if err != nil {
 		return nil, err
 	}

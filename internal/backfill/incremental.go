@@ -94,12 +94,7 @@ func GetIncrementalState(sess *duckdb.Session, target, cursor, initial string) (
 		if sess.ProdAlias() != "" {
 			snapshotCatalog = sess.ProdAlias()
 		}
-		lastRunSQL := fmt.Sprintf(`SELECT snapshot_time::VARCHAR FROM %s.snapshots()
-			WHERE LOWER(commit_extra_info->>'model') = LOWER('%s')
-			ORDER BY snapshot_id DESC LIMIT 1`,
-			snapshotCatalog, escapeSQL(target))
-
-		lastRunResult, err := sess.QueryValue(lastRunSQL)
+		lastRunResult, err := sess.LatestModelCommit(snapshotCatalog, target, "snapshot_time::VARCHAR")
 		if err != nil {
 			return nil, fmt.Errorf("read last snapshot for %s: %w", target, err)
 		}

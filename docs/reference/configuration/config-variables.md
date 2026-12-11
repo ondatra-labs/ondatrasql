@@ -40,11 +40,15 @@ SET VARIABLE total_models = (
 
 ```sql
 -- current_model is set by the runtime before this file loads
+-- temp.main.ondatra_model_commits is the session's cached copy of this
+-- catalog's snapshots() (model = lowercased commit_extra_info->>'model').
+-- Reading snapshots() here instead re-reads the whole snapshot history from
+-- the catalog database once per model.
 SET VARIABLE prev_model_snapshot = COALESCE(
   (SELECT snapshot_id FROM (
     SELECT snapshot_id, ROW_NUMBER() OVER (ORDER BY snapshot_id DESC) AS rn
-    FROM snapshots()
-    WHERE LOWER(commit_extra_info->>'model') = LOWER(getvariable('current_model'))
+    FROM temp.main.ondatra_model_commits
+    WHERE model = LOWER(getvariable('current_model'))
   ) WHERE rn = 2), 0);
 ```
 
@@ -58,5 +62,17 @@ SET VARIABLE prev_model_snapshot = COALESCE(
 | `prev_snapshot` | Previous snapshot ID (for CDC) |
 | `dag_start_snapshot` | Snapshot at DAG start |
 | `current_model` | Target name of the current model (set per-model) |
+
+## Commit history per model
+
+`local.sql` runs once per model, so a `snapshots()` scan in it reads the
+catalog's whole snapshot history once per model. With a Postgres catalog that
+is network traffic proportional to models × history. When `local.sql`
+mentions `ondatra_model_commits`, the runtime refreshes the temp view
+`temp.main.ondatra_model_commits` before the file runs: the active catalog's
+`snapshots()` rows (`snapshot_id`, `snapshot_time`, `author`,
+`commit_message`, `commit_extra_info`) plus `model`, the lowercased
+`commit_extra_info->>'model'`. The session loads the history once and then
+fetches only newer snapshots.
 
 For DuckDB variable syntax, see the [DuckDB variable documentation](https://duckdb.org/docs/stable/sql/statements/set_variable).
